@@ -1,0 +1,46 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "content_intelligence",
+    srcs = glob(["src/content_intelligence/**/*.py"]),
+    visibility = ["//visibility:public"],
+    deps = [
+        "@pip//fastapi",
+        "@pip//transformers",
+        "@pip//sentence_transformers",
+        "@pip//onnxruntime",
+        "@pip//redis",
+        "@pip//boto3",
+        "@pip//confluent_kafka",
+        "@pip//mlflow",
+        "@pip//pydantic",
+        "@pip//structlog",
+    ],
+)
+
+py_binary(
+    name = "api_server",
+    srcs = ["src/content_intelligence/api/routes.py"],
+    deps = [":content_intelligence"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "test_auto_tagger",
+    srcs = ["tests/test_auto_tagger.py"],
+    deps = [
+        ":content_intelligence",
+        "@pip//pytest",
+        "@pip//fakeredis",
+    ],
+)
+
+py_test(
+    name = "test_summarizer",
+    srcs = ["tests/test_summarizer.py"],
+    deps = [
+        ":content_intelligence",
+        "@pip//pytest",
+        "@pip//fakeredis",
+    ],
+)
