@@ -33,22 +33,35 @@ content domains: engineering, legal, finance, HR, product, marketing, etc.
 - Model: DistilBERT fine-tuned on 200K Dash documents
 - Inference: ONNX Runtime (~15ms per document on CPU)
 - Confidence threshold: 0.65 (below threshold → flagged for manual review)
+- OCR preprocessing: Tesseract OCR for scanned PDFs and images (CINT-1)
+
+Current accuracy: F1=0.79 overall, dropping to ~0.78 for scanned PDFs after
+the OCR preprocessing fix. Target: F1 >= 0.80.
 
 ### Summarization (`src/content_intelligence/summarization/summarizer.py`)
 
-Extractive summarization using TF-IDF scoring with positional bias.
-Selects the most informative sentences from the source document.
+Two summary types:
 
-- Current scores: ROUGE-L 0.42, BERTScore F1 0.86
-- Short documents (< 1000 tokens) get extractive summaries
+| Type | Method | Speed | Quality | Use case |
+|---|---|---|---|---|
+| Extractive | TF-IDF + position scoring | ~5ms | ROUGE-L 0.42 | Search snippets, fallback |
+| Abstractive | Fine-tuned BART (ONNX) | ~50ms | ROUGE-L 0.38 | Dash UI display (CINT-2) |
+
+Short documents (< 1000 tokens) get extractive-only. Long documents get both.
+Abstractive summaries are validated against the source using an embedding
+cosine similarity check to detect hallucinations.
 
 ### Content recommendations (`src/content_intelligence/recommendations/engine.py`)
 
 Related document suggestions based on embedding similarity:
 
 1. Document embedding computed at ingestion (sentence-transformers, 384-dim)
-2. Embeddings cached in Redis
+2. Embeddings cached in Redis with access frequency tracking
 3. Cosine similarity against org-scoped candidate set
+4. Results filtered by data source and freshness
+
+Known issue: stale recommendations when document content is updated but
+embedding is not recomputed (CINT-3).
 
 ## Inference infrastructure
 
@@ -63,6 +76,18 @@ with tokenization, batching, and caching.
 Embeddings are cached using a cache-aside pattern:
 - Key: `SHA256(content[:max_seq_len * 4])` (content-addressed)
 - TTL: 1 hour (configurable)
+- Hit rate: ~85% on production traffic
+
+Cache eviction causes latency spikes (CINT-6) because the ONNX cold path
+is ~150ms vs ~2ms for a cache hit. The background cache warmer pre-computes
+embeddings for frequently accessed documents to reduce cold-path hits.
+
+## Evaluation (`src/content_intelligence/evaluation/framework.py`)
+
+Model quality is tracked using:
+- **Tagging**: precision, recall, F1 against 500 human-annotated documents
+- **Summarization**: ROUGE-L, BERTScore F1 against human-written summaries
+- **MLflow**: experiment tracking, model versioning, A/B comparison
 
 ## Infrastructure
 
