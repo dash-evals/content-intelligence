@@ -62,6 +62,8 @@ class TagResult:
     confidence: float
     needs_review: bool
     ocr_applied: bool = False
+    taxonomy_vertical: str | None = None
+    taxonomy_category: str | None = None
 
 
 @dataclass
