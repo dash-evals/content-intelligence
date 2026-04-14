@@ -45,6 +45,8 @@ class Recommendation:
     title: str
     source: str
     similarity_score: float
+    freshness_score: float
+    final_score: float
     content_preview: str
 
 
@@ -73,7 +75,23 @@ class DocumentStore(object):
 
 
 class RecommendationEngine:
-    """Generates content recommendations using embedding similarity."""
+    """Generates content recommendations using embedding similarity with
+    TTL-based freshness scoring.
+
+    The freshness score penalizes documents whose embeddings are older than
+    their last-modified timestamp. This addresses CINT-3 where stale
+    embeddings caused recommendations to not reflect updated content.
+
+    Freshness decay formula:
+      freshness = exp(-decay_rate * staleness_hours)
+
+    Where staleness_hours is the time since the embedding was last computed
+    relative to the document's last modification. A decay_rate of 0.01 means
+    a document whose embedding is 72 hours stale gets a freshness score of
+    ~0.49, effectively halving its recommendation weight.
+    """
+
+    FRESHNESS_DECAY_RATE = 0.01
 
     def __init__(
         self,
@@ -102,12 +120,12 @@ class RecommendationEngine:
         exclude_set = set(request.exclude_ids) | {request.document_id}
         candidate_ids = [cid for cid in candidate_ids if cid not in exclude_set]
 
-        scored = self._score_candidates(target_embedding, candidate_ids)
-        scored.sort(key=lambda x: x[1], reverse=True)
+        scored = self._score_candidates_with_freshness(target_embedding, candidate_ids)
+        scored.sort(key=lambda x: x[3], reverse=True)  # sort by final_score
         top_candidates = scored[: request.top_k]
 
         recommendations = []
-        for doc_id, score in top_candidates:
+        for doc_id, sim_score, fresh_score, final in top_candidates:
             doc = self._doc_store.get_document(doc_id)
             if doc is None:
                 continue
@@ -116,7 +134,9 @@ class RecommendationEngine:
                     document_id=doc_id,
                     title=doc.get("title", ""),
                     source=doc.get("source", ""),
-                    similarity_score=round(float(score), 4),
+                    similarity_score=round(float(sim_score), 4),
+                    freshness_score=round(float(fresh_score), 4),
+                    final_score=round(float(final), 4),
                     content_preview=doc.get("content", "")[:200],
                 )
             )
@@ -131,12 +151,15 @@ class RecommendationEngine:
         )
         return recommendations
 
-    def _score_candidates(
+    def _score_candidates_with_freshness(
         self,
         target_embedding: np.ndarray,
         candidate_ids: list[str],
-    ) -> list[tuple[str, float]]:
-        """Compute cosine similarity between target and all candidates."""
+    ) -> list[tuple[str, float, float, float]]:
+        """Compute cosine similarity with freshness decay for all candidates.
+
+        Returns tuples of (doc_id, similarity, freshness, final_score).
+        """
         scored = []
         target_norm = np.linalg.norm(target_embedding)
         if target_norm == 0:
@@ -155,9 +178,32 @@ class RecommendationEngine:
                 np.dot(target_embedding, candidate_embedding)
                 / (target_norm * candidate_norm)
             )
-            scored.append((doc_id, similarity))
+
+            doc = self._doc_store.get_document(doc_id)
+            freshness = self._compute_freshness(doc)
+            final_score = similarity * freshness
+
+            scored.append((doc_id, similarity, freshness, final_score))
 
         return scored
+
+    def _compute_freshness(self, doc: dict | None) -> float:
+        """Compute freshness decay based on embedding staleness.
+
+        If the document's embedding was computed before its last update,
+        apply an exponential decay penalty proportional to the staleness.
+        """
+        if doc is None:
+            return 1.0
+
+        embedding_ts = doc.get("embedding_updated_at", 0)
+        content_ts = doc.get("updated_at", 0)
+
+        if embedding_ts >= content_ts or content_ts == 0:
+            return 1.0
+
+        staleness_hours = (content_ts - embedding_ts) / 3600.0
+        return float(np.exp(-self.FRESHNESS_DECAY_RATE * staleness_hours))
 
     def recompute_embedding(self, document_id: str, text: str) -> np.ndarray:
         """Recompute and store a document's embedding after content update.
